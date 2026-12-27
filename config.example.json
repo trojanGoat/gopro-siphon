@@ -1,0 +1,4 @@
+{
+  "move_to": "gdrive://YOUR_GOOGLE_DRIVE_FOLDER_ID",
+  "max_staging_gb": 24.0
+}

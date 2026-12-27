@@ -1,0 +1,14 @@
+token.txt
+config.json
+state.json
+downloads/
+*.log
+*.part
+*.tmp
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
