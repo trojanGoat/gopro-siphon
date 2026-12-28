@@ -129,14 +129,27 @@ GoPro web `gp_access_token` cookies typically last **~12–24 hours** (check the
 2. Refresh `gopro.com/media-library` in your browser, paste the fresh `gp_access_token` into `token.txt`, and run `gopro-siphon` again.
 3. Everything recorded in `state.json` is skipped automatically, and any partially downloaded `.part` files resume via HTTP `Range`.
 
+### Clearing GoPro Cloud After Archiving (`purge`)
+Once everything is downloaded and verified in `state.json`, you can clear your GoPro Cloud library directly before cancelling your subscription:
+
+```bash
+# Move all verified archived items to GoPro's Recently Deleted (60-day trash)
+gopro-siphon purge
+
+# Permanently delete all verified archived items AND empty Recently Deleted
+gopro-siphon purge --permanent
+```
+
+> **Safety guard:** By default, `gopro-siphon purge` **refuses to delete anything** if even a single active item in your GoPro Cloud library is missing from `state.json` (override with `--include-unverified`). Interactive runs also require typing `DELETE` unless `--yes` is passed.
+
 ---
 
 ## CLI Reference
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `download` \| `list` | `download` | Download media or run a read-only dry-run inventory (`list`). |
-| `--type {videos,photos,all}` | `videos` | Filter which GoPro Cloud media types to include. |
+| `download` \| `list` \| `purge` | `download` | Download media, run a dry-run inventory (`list`), or delete archived items from GoPro Cloud (`purge`). |
+| `--type {videos,photos,all}` | `videos` (`all` for `purge`) | Filter which GoPro Cloud media types to include. |
 | `--out PATH` | `./downloads` | Output folder (or temporary local staging directory when `--move-to` is active). |
 | `--flat` | off | Place all files directly in `--out` / destination root instead of `YYYY-MM/` subfolders. |
 | `--move-to`, `--gdrive-dest DEST` | from `config.json` | Offload destination: `gdrive://<FOLDER_ID>`, `google-drive://...`, GVFS Google Drive path, or local/NAS directory path. |
@@ -151,6 +164,10 @@ GoPro web `gp_access_token` cookies typically last **~12–24 hours** (check the
 | `--state-file PATH` | `./state.json` | Persistent JSON ledger tracking completed media IDs and destination paths. |
 | `--config PATH` | `./config.json` | Optional JSON file supplying default `move_to` and `max_staging_gb`. |
 | `--log-file PATH` | `./download.log` | Clean timestamped log of per-item completions and errors. |
+| `--permanent` | off | (`purge` only) Also permanently empty GoPro's Recently Deleted trash. |
+| `--yes` | off | (`purge` only) Skip interactive `DELETE` confirmation prompt. |
+| `--include-unverified` | off | (`purge` only) Allow deleting active items not recorded in `state.json`. |
+| `--delete-batch-size INT` | `25` | (`purge` only) Number of media IDs per `DELETE` API request. |
 | `--version` | — | Print `gopro-siphon` version and exit. |
 
 ### Environment Variables

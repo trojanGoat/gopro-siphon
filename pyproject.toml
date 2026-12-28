@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gopro-siphon"
-version = "0.1.0"
+version = "0.2.0"
 description = "Siphon your entire GoPro Cloud library at full 4K/5K source quality — bypass the 25-file web limit and stream straight to Google Drive through a bounded local buffer."
 readme = "README.md"
 license = {text = "MIT"}

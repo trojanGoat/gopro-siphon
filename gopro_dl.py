@@ -12,7 +12,7 @@ without the web interface's 25-file limit. Supports:
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 import argparse
 import concurrent.futures
@@ -1500,6 +1500,87 @@ class GoProCloudClient:
         print()
         return items
 
+    def list_deleted_media(self, per_page: int = 100) -> list[dict[str, Any]]:
+        """List all items currently in GoPro Cloud's Recently Deleted (/media/deleted)."""
+        items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        page = 1
+        total_pages = 1
+
+        while page <= total_pages:
+            resp = self.session.get(
+                f"{API_HOST}/media/deleted",
+                params={"per_page": per_page, "page": page, "fields": "id,filename,type"},
+                timeout=self.timeout,
+            )
+            if resp.status_code in (401, 403):
+                raise AuthExpiredError(
+                    f"GoPro auth expired while listing Recently Deleted (HTTP {resp.status_code})."
+                )
+            resp.raise_for_status()
+            payload = resp.json()
+            pages_info = payload.get("_pages") or {}
+            total_pages = int(pages_info.get("total_pages") or 0)
+            raw_deleted = (
+                payload.get("deleted_media")
+                or (payload.get("_embedded") or {}).get("media")
+                or []
+            )
+            for entry in raw_deleted:
+                mid = str(entry.get("id") or "").strip()
+                if mid and mid not in seen_ids:
+                    seen_ids.add(mid)
+                    items.append(entry)
+            if not raw_deleted or total_pages == 0:
+                break
+            page += 1
+
+        return items
+
+    def delete_media_batch(
+        self,
+        media_ids: list[str],
+        permanent: bool = False,
+        retries: int = 3,
+    ) -> None:
+        """Delete a batch of GoPro Cloud media IDs (soft-delete or permanent trash purge)."""
+        if not media_ids:
+            return
+        params: dict[str, str] = {"ids": ",".join(media_ids)}
+        if permanent:
+            params["permanent"] = "true"
+
+        last_err: Exception | None = None
+        for attempt in range(1, max(1, retries) + 1):
+            try:
+                resp = self.session.delete(
+                    f"{API_HOST}/media",
+                    params=params,
+                    timeout=self.timeout,
+                )
+                if resp.status_code in (401, 403):
+                    raise AuthExpiredError(
+                        f"GoPro auth expired during delete (HTTP {resp.status_code})."
+                    )
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
+                    time.sleep(min(2**attempt, 15))
+                    continue
+                if resp.status_code == 404:
+                    # Already deleted
+                    return
+                resp.raise_for_status()
+                return
+            except AuthExpiredError:
+                raise
+            except requests.RequestException as exc:
+                last_err = exc
+                if attempt < retries:
+                    time.sleep(min(2**attempt, 15))
+                    continue
+                raise
+        if last_err is not None:
+            raise last_err
+
     def get_direct_download_urls(self, item: MediaItem) -> list[tuple[str, str]]:
         """Query /media/{id}/download and return [(url, suggested_filename), ...]."""
         resp = self.session.get(
@@ -1850,16 +1931,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "action",
         nargs="?",
-        choices=["download", "list"],
+        choices=["download", "list", "purge"],
         default="download",
-        help="Action to run: 'download' (default) or 'list' (dry-run inventory).",
+        help="Action to run: 'download' (default), 'list' (dry-run inventory), or 'purge' (delete archived cloud media).",
     )
     parser.add_argument(
         "--type",
         dest="media_type",
         choices=["videos", "photos", "all"],
-        default="videos",
-        help="Which media types to include (default: videos).",
+        default=None,
+        help="Which media types to include (default: videos for download/list, all for purge).",
     )
     parser.add_argument(
         "--out",
@@ -1943,7 +2024,148 @@ def build_parser() -> argparse.ArgumentParser:
         default=workdir / "download.log",
         help=f"Log file for clean per-item completion status (default: {workdir / 'download.log'}).",
     )
+    parser.add_argument(
+        "--permanent",
+        action="store_true",
+        help="(purge only) Also permanently empty Recently Deleted so zero items remain on GoPro servers.",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="(purge only) Confirm cloud deletion without an interactive prompt.",
+    )
+    parser.add_argument(
+        "--include-unverified",
+        action="store_true",
+        help="(purge only) Allow deleting active cloud items even if not recorded in state.json.",
+    )
+    parser.add_argument(
+        "--delete-batch-size",
+        type=int,
+        default=25,
+        help="(purge only) Number of media IDs per DELETE API request (default: 25).",
+    )
     return parser
+
+
+def _chunked(seq: list[str], size: int) -> list[list[str]]:
+    step = max(1, int(size))
+    return [seq[i : i + step] for i in range(0, len(seq), step)]
+
+
+def run_purge(
+    args: argparse.Namespace,
+    client: GoProCloudClient,
+    ledger: StateLedger,
+    all_items: list[MediaItem],
+    media_type: str,
+) -> int:
+    """Safely delete verified archived items from GoPro Cloud (and optionally permanently purge trash)."""
+    target_active = filter_media(all_items, media_type)
+    unverified = [m for m in target_active if not ledger.is_done(m.id)]
+    if unverified and not args.include_unverified:
+        sample = ", ".join(m.filename for m in unverified[:5])
+        print(
+            f"Refusing to purge: {len(unverified)} active item(s) are NOT recorded as archived "
+            f"in {args.state_file} (e.g. {sample}).\n"
+            "Run a download first, or pass --include-unverified to override.",
+            file=sys.stderr,
+        )
+        return 1
+
+    initial_trashed: list[dict[str, Any]] = []
+    if args.permanent:
+        initial_trashed = client.list_deleted_media()
+
+    if not target_active and not initial_trashed:
+        print("GoPro Cloud is already empty (0 active items, 0 trashed items).")
+        return 0
+
+    mode_desc = (
+        "PERMANENTLY DELETE (active library + Recently Deleted trash)"
+        if args.permanent
+        else "move to Recently Deleted (60-day trash)"
+    )
+    print(
+        f"\nReady to {mode_desc}:\n"
+        f"  Active items to delete : {len(target_active)} (all verified in state.json: {not unverified})\n"
+        + (f"  Existing trashed items : {len(initial_trashed)}\n" if args.permanent else "")
+    )
+
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print(
+                "Refusing to delete in non-interactive mode without --yes.",
+                file=sys.stderr,
+            )
+            return 1
+        confirm = input("Type DELETE to confirm wiping these items from GoPro Cloud: ").strip()
+        if confirm != "DELETE":
+            print("Aborted — nothing deleted.")
+            return 1
+
+    batch_size = max(1, min(int(args.delete_batch_size), 100))
+    active_ids = [m.id for m in target_active]
+    append_log(
+        args.log_file,
+        "PURGE_START",
+        f"Purging {len(active_ids)} active + {len(initial_trashed)} trashed items (permanent={args.permanent})",
+    )
+
+    # Stage 1: Move active items to Recently Deleted
+    if active_ids:
+        batches = _chunked(active_ids, batch_size)
+        with tqdm(total=len(active_ids), unit="item", desc="Deleting active") as pbar:
+            for batch in batches:
+                client.delete_media_batch(batch, permanent=False, retries=args.retries)
+                pbar.update(len(batch))
+
+    # Stage 2: Permanently purge all deleted items from Recently Deleted
+    if args.permanent:
+        seen_perm: set[str] = set()
+        perm_ids: list[str] = []
+        for mid in active_ids + [str(d.get("id") or "") for d in initial_trashed]:
+            if mid and mid not in seen_perm:
+                seen_perm.add(mid)
+                perm_ids.append(mid)
+
+        if perm_ids:
+            batches = _chunked(perm_ids, batch_size)
+            with tqdm(total=len(perm_ids), unit="item", desc="Purging trash  ") as pbar:
+                for batch in batches:
+                    client.delete_media_batch(batch, permanent=True, retries=args.retries)
+                    pbar.update(len(batch))
+
+        # Settle & sweep any stragglers that finished indexing asynchronously
+        for _ in range(4):
+            time.sleep(2.0)
+            leftover_active = [
+                m.id
+                for m in filter_media(client.list_media(), media_type)
+                if args.include_unverified or ledger.is_done(m.id)
+            ]
+            leftover_trash = [
+                str(d.get("id") or "")
+                for d in client.list_deleted_media()
+                if d.get("id")
+            ]
+            if not leftover_active and not leftover_trash:
+                break
+            if leftover_active:
+                for batch in _chunked(leftover_active, batch_size):
+                    client.delete_media_batch(batch, permanent=False, retries=args.retries)
+            sweep_perm = list(dict.fromkeys(leftover_active + leftover_trash))
+            if sweep_perm:
+                for batch in _chunked(sweep_perm, batch_size):
+                    client.delete_media_batch(batch, permanent=True, retries=args.retries)
+
+    done_msg = (
+        f"Purge complete: {len(active_ids)} active items deleted"
+        + (f", Recently Deleted permanently emptied." if args.permanent else " (moved to Recently Deleted).")
+    )
+    print(f"\n{done_msg}")
+    append_log(args.log_file, "PURGE_DONE", done_msg)
+    return 0
 
 
 def find_prestaged_file(item: MediaItem, base_out: Path, flat: bool) -> Path | None:
@@ -2018,7 +2240,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Network error: {exc}", file=sys.stderr)
         return 1
 
-    filtered = filter_media(all_items, args.media_type)
+    media_type = args.media_type or ("all" if args.action == "purge" else "videos")
+
+    if args.action == "purge":
+        try:
+            return run_purge(args, client, ledger, all_items, media_type)
+        except AuthExpiredError as exc:
+            print(f"Auth error: {exc}", file=sys.stderr)
+            return 2
+        except requests.RequestException as exc:
+            print(f"Network error during purge: {exc}", file=sys.stderr)
+            return 1
+
+    filtered = filter_media(all_items, media_type)
     pending = [item for item in filtered if not ledger.is_done(item.id)]
     total_bytes = sum(item.file_size for item in pending)
 
@@ -2029,7 +2263,7 @@ def main(argv: list[str] | None = None) -> int:
         f"({video_count} videos, {photo_count} photos)"
     )
     print(
-        f"Selected (--type {args.media_type}): {len(filtered)} items | "
+        f"Selected (--type {media_type}): {len(filtered)} items | "
         f"Already downloaded: {len(filtered) - len(pending)} | "
         f"Remaining: {len(pending)}"
         + (f" (~{format_bytes(total_bytes)})" if total_bytes else "")

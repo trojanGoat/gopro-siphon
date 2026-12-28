@@ -730,7 +730,7 @@ class TestGoogleDriveApiMover(unittest.TestCase):
         self.assertIsNone(gopro_dl.parse_gdrive_destination("/tmp/dest"))
 
     def test_default_workdir_and_version(self):
-        self.assertEqual(gopro_dl.__version__, "0.1.0")
+        self.assertEqual(gopro_dl.__version__, "0.2.0")
         checkout_dir = Path(gopro_dl.__file__).resolve().parent
         self.assertEqual(gopro_dl.default_workdir(), checkout_dir)
         fake_site_pkg = "/usr/local/lib/python3.12/site-packages/gopro_dl.py"
@@ -928,6 +928,137 @@ class TestGoogleDriveApiMover(unittest.TestCase):
                     mover.move_item(item, [local_file], staging, flat=False)
 
             self.assertTrue(local_file.exists())
+
+
+class TestCloudPurge(unittest.TestCase):
+    def test_purge_refuses_unverified_items_by_default(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_file = root / "state.json"
+            log_file = root / "download.log"
+            cfg_file = root / "missing_config.json"
+
+            ledger = gopro_dl.StateLedger(state_file)
+            ledger.mark_done("id1", ["gdrive://x/id1"], "direct+gdrive", relpaths=["2025-09/a.mp4"])
+
+            items = [
+                gopro_dl.MediaItem(id="id1", filename="a.mp4", media_type="Video"),
+                gopro_dl.MediaItem(id="id2", filename="b.mp4", media_type="Video"),
+            ]
+
+            with mock.patch.object(gopro_dl.GoProCloudClient, "validate", return_value={}):
+                with mock.patch.object(gopro_dl.GoProCloudClient, "list_media", return_value=items):
+                    with mock.patch.object(gopro_dl.GoProCloudClient, "delete_media_batch") as mock_del:
+                        rc = gopro_dl.main(
+                            [
+                                "purge",
+                                "--yes",
+                                "--token",
+                                "fake_tok",
+                                "--state-file",
+                                str(state_file),
+                                "--log-file",
+                                str(log_file),
+                                "--config",
+                                str(cfg_file),
+                            ]
+                        )
+                        mock_del.assert_not_called()
+
+            self.assertEqual(rc, 1)
+
+    def test_purge_requires_yes_when_non_interactive(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_file = root / "state.json"
+            log_file = root / "download.log"
+            cfg_file = root / "missing_config.json"
+
+            ledger = gopro_dl.StateLedger(state_file)
+            ledger.mark_done("id1", ["gdrive://x/id1"], "direct+gdrive", relpaths=["2025-09/a.mp4"])
+            items = [gopro_dl.MediaItem(id="id1", filename="a.mp4", media_type="Video")]
+
+            with mock.patch("gopro_dl.sys.stdin.isatty", return_value=False):
+                with mock.patch.object(gopro_dl.GoProCloudClient, "validate", return_value={}):
+                    with mock.patch.object(gopro_dl.GoProCloudClient, "list_media", return_value=items):
+                        with mock.patch.object(gopro_dl.GoProCloudClient, "delete_media_batch") as mock_del:
+                            rc = gopro_dl.main(
+                                [
+                                    "purge",
+                                    "--token",
+                                    "fake_tok",
+                                    "--state-file",
+                                    str(state_file),
+                                    "--log-file",
+                                    str(log_file),
+                                    "--config",
+                                    str(cfg_file),
+                                ]
+                            )
+                            mock_del.assert_not_called()
+
+            self.assertEqual(rc, 1)
+
+    def test_purge_permanent_deletes_verified_active_and_trashed_items(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_file = root / "state.json"
+            log_file = root / "download.log"
+            cfg_file = root / "missing_config.json"
+
+            ledger = gopro_dl.StateLedger(state_file)
+            ledger.mark_done("id1", ["gdrive://x/id1"], "direct+gdrive", relpaths=["2025-09/a.mp4"])
+            ledger.mark_done("id2", ["gdrive://x/id2"], "direct+gdrive", relpaths=["2025-09/b.jpg"])
+
+            active_items = [
+                gopro_dl.MediaItem(id="id1", filename="a.mp4", media_type="Video"),
+                gopro_dl.MediaItem(id="id2", filename="b.jpg", media_type="Photo"),
+            ]
+            delete_calls: list[tuple[list[str], bool]] = []
+
+            def fake_delete(ids, permanent=False, retries=3):
+                delete_calls.append((list(ids), permanent))
+
+            # First list_media returns active_items, post-purge check returns []
+            list_media_seq = [active_items, []]
+            # First list_deleted_media returns 1 trashed item, post-purge check returns []
+            list_deleted_seq = [[{"id": "id_trash", "filename": "old.mp4"}], []]
+
+            with mock.patch("gopro_dl.time.sleep", return_value=None):
+                with mock.patch.object(gopro_dl.GoProCloudClient, "validate", return_value={}):
+                    with mock.patch.object(
+                        gopro_dl.GoProCloudClient, "list_media", side_effect=list_media_seq
+                    ):
+                        with mock.patch.object(
+                            gopro_dl.GoProCloudClient,
+                            "list_deleted_media",
+                            side_effect=list_deleted_seq,
+                        ):
+                            with mock.patch.object(
+                                gopro_dl.GoProCloudClient,
+                                "delete_media_batch",
+                                side_effect=fake_delete,
+                            ):
+                                rc = gopro_dl.main(
+                                    [
+                                        "purge",
+                                        "--permanent",
+                                        "--yes",
+                                        "--token",
+                                        "fake_tok",
+                                        "--state-file",
+                                        str(state_file),
+                                        "--log-file",
+                                        str(log_file),
+                                        "--config",
+                                        str(cfg_file),
+                                    ]
+                                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(delete_calls[0], (["id1", "id2"], False))
+            self.assertEqual(delete_calls[1][1], True)
+            self.assertEqual(set(delete_calls[1][0]), {"id1", "id2", "id_trash"})
 
 
 if __name__ == "__main__":
