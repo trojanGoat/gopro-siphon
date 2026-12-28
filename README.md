@@ -200,6 +200,10 @@ gopro-siphon purge --permanent
 python3 -m unittest discover -s tests -v
 ```
 
+## Support
+
+This project is free. If it helps you, you can [buy me a coffee](https://buymeacoffee.com/jrazon). Thank you!
+
 ## License
 
 [MIT](LICENSE)
