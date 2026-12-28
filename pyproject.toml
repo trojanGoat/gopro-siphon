@@ -12,7 +12,25 @@ requires-python = ">=3.10"
 authors = [
   {name = "trojanGoat"},
 ]
-keywords = ["gopro", "gopro-cloud", "google-drive", "backup", "archiver", "cli"]
+keywords = [
+  "gopro",
+  "gopro-cloud",
+  "gopro-downloader",
+  "gopro-takeout",
+  "gopro-quik",
+  "gopro-media-library",
+  "gopro-backup",
+  "bulk-downloader",
+  "video-downloader",
+  "google-drive",
+  "google-drive-api",
+  "cloud-migration",
+  "data-portability",
+  "takeout",
+  "backup",
+  "archiver",
+  "cli",
+]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",

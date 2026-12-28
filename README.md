@@ -1,6 +1,10 @@
 # gopro-siphon
 
-**Siphon your entire GoPro Cloud library at full 4K/5.3K original quality — bypass the 25-file web download limit and stream terabytes directly to Google Drive (or local/NAS storage) through a small, bounded local buffer.**
+[![Latest Release](https://img.shields.io/github/v/release/trojanGoat/gopro-siphon)](https://github.com/trojanGoat/gopro-siphon/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
+
+**The missing GoPro Takeout tool: bulk-download and migrate your entire GoPro Cloud / Quik Media Library at full 4K/5.3K original quality — bypass the 25-file web download limit, stream terabytes straight to Google Drive (or local/NAS storage) through a small bounded local buffer, and safely purge your GoPro Cloud library before cancelling your GoPro Subscription.**
 
 ---
 
@@ -128,6 +132,20 @@ GoPro web `gp_access_token` cookies typically last **~12–24 hours** (check the
 1. `gopro-siphon` stops starting new downloads, **finishes uploading everything already staged locally** to Google Drive, cleans up local staging, and exits with code `2`.
 2. Refresh `gopro.com/media-library` in your browser, paste the fresh `gp_access_token` into `token.txt`, and run `gopro-siphon` again.
 3. Everything recorded in `state.json` is skipped automatically, and any partially downloaded `.part` files resume via HTTP `Range`.
+
+### Full GoPro Cloud Exit / Pre-Cancellation Workflow
+Leaving GoPro Plus / GoPro Subscription and want **100% of your videos, photos, and Quik edits out** before cancelling?
+
+```bash
+# 1. Inventory your entire GoPro Cloud library (videos + photos + edits)
+gopro-siphon list --type all
+
+# 2. Export everything at original 4K/5.3K quality (into Google Drive or local disk)
+gopro-siphon --type all --move-to "gdrive://YOUR_GOOGLE_DRIVE_FOLDER_ID" --max-staging-gb 24
+
+# 3. Once verified, wipe your GoPro Cloud library & Recently Deleted trash
+gopro-siphon purge --permanent
+```
 
 ### Clearing GoPro Cloud After Archiving (`purge`)
 Once everything is downloaded and verified in `state.json`, you can clear your GoPro Cloud library directly before cancelling your subscription:
